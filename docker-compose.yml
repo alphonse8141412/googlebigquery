@@ -9,13 +9,17 @@ services:
       - POSTGRES_USER=postgres
       - POSTGRES_PASSWORD=964Cfxgr@
       - POSTGRES_DB=sentiment_db
-      # - POSTGRES_DB=datawarehouse
     ports:
       - "5433:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     networks:
       - my_network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
 
   grafana:
     image: grafana/grafana:latest
@@ -34,7 +38,6 @@ services:
     networks:
       - my_network
 
- 
   prometheus:
     image: prom/prometheus:latest
     container_name: prometheus
@@ -42,10 +45,9 @@ services:
     ports:
       - "9090:9090"
     volumes:
-      - ./prometheus1.yml:/etc/prometheus/prometheus.yml # <-- Conservez ce montage
+      - ./prometheus1.yml:/etc/prometheus/prometheus.yml
       - prometheus_data:/prometheus
     command:
-      # Corrigez le chemin pour qu'il pointe vers le fichier que vous avez monté ci-dessus :
       - '--config.file=/etc/prometheus/prometheus.yml' 
       - '--storage.tsdb.path=/prometheus'
       - '--web.console.libraries=/etc/prometheus/console_libraries'
@@ -60,7 +62,8 @@ services:
     container_name: postgres_exporter
     restart: unless-stopped
     environment:
-      DATA_SOURCE_NAME: "postgresql://postgres:964Cfxgr@@postgres_db:5432/transport_db?sslmode=disable"
+      # Correction ici aussi : utiliser le port interne 5432
+      DATA_SOURCE_NAME: "postgresql://postgres:passer123@postgres:5432/sentiment_db?sslmode=disable"
     ports:
       - "9187:9187"
     depends_on:
@@ -68,7 +71,6 @@ services:
     networks:
       - my_network
 
-  # Service pour monitoring système (optionnel)
   node_exporter:
     image: prom/node-exporter:latest
     container_name: node_exporter
@@ -78,86 +80,56 @@ services:
     networks:
       - my_network
 
-
-# 1. Le coordinateur : ZooKeeper
   zookeeper:
     image: confluentinc/cp-zookeeper:7.5.3
     container_name: zookeeper
     restart: always
     ports:
-      - "2181:2181" # Port de communication standard de ZooKeeper
+      - "2181:2181"
     environment:
       ZOOKEEPER_CLIENT_PORT: 2181
       ZOOKEEPER_TICK_TIME: 2000
     networks:
       - my_network
     
-  # 2. Le broker Kafka
   kafka:
     image: confluentinc/cp-kafka:7.5.3
     container_name: kafka
     restart: always
     ports:
-      - "9092:9092" # Port d'écoute externe (pour vos applications hôtes)
+      - "9092:9092"
     depends_on:
-      - zookeeper # Kafka dépend de ZooKeeper pour démarrer
+      - zookeeper
     environment:
-      # Configuration de base pour se connecter au ZooKeeper
       KAFKA_BROKER_ID: 1
       KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181 
-      
-      # Configuration pour la communication INTERNE (dans le réseau Docker)
       KAFKA_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://0.0.0.0:9092
-      
-      # Configuration pour la communication EXTERNE (depuis votre machine hôte)
       KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092
-      
-      # Le listener qui utilise le port exposé
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
       KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
-      
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
     networks:
       - my_network
 
-# Le cache en mémoire rapide : Redis
-  # redis:
-  #   image: redis:7-alpine # Une image légère et rapide de Redis
-  #   container_name: redis_cache
-  #   restart: always
-  #   ports:
-  #     - "6379:6379" # Port standard de Redis
-  #   volumes:
-  #     - redis_data:/data # Volume pour la persistance des données (optionnel mais recommandé)
-  #   networks:
-  #     - my_network
-
-# ... (Après le service 'redis')
-
   mongodb:
-      image: mongo:7.0
-      container_name: mongodb
-      restart: unless-stopped
-      environment:
-        - MONGO_INITDB_ROOT_USERNAME=admin
-        - MONGO_INITDB_ROOT_PASSWORD=964Cfxgr@
-        - MONGO_INITDB_DATABASE=sentiment_db
-      ports:
-        - "27017:27017"
-      volumes:
-        - mongodb_data:/data/db
-        
-      networks:
-        - my_network
-
-    # Interface web pour MongoDB (optionnel mais très utile)
-
+    image: mongo:7.0
+    container_name: mongodb
+    restart: unless-stopped
+    environment:
+      - MONGO_INITDB_ROOT_USERNAME=admin
+      - MONGO_INITDB_ROOT_PASSWORD=964Cfxgr@
+      - MONGO_INITDB_DATABASE=sentiment_db
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongodb_data:/data/db
+    networks:
+      - my_network
     
   airflow-init:
     container_name: airflow_init
-    # Utilisez une image compatible avec votre Python 3.10
     image: apache/airflow:2.8.1-python3.10
     restart: on-failure
     entrypoint: ["/bin/bash", "-c"]
@@ -173,16 +145,17 @@ services:
           --email admin@airflow.com \
           --password admin
     environment:
-      # Connexion à PostgreSQL (en interne via le nom du service 'postgres_db')
-      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://postgres:964Cfxgr@@postgres_db:5432/airflow 
+      # CORRECTION : Forcer la connexion TCP avec host=postgres
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: "postgresql+psycopg2://postgres:964Cfxgr%40@postgres:5432/sentiment_db?host=postgres"
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
       AIRFLOW__WEBSERVER__SECRET_KEY: 'votre_cle_secrete_ici' 
       AIRFLOW__CORE__DAGS_FOLDER: /opt/airflow/dags
       AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
     volumes:
-      # Monte le dossier des DAGs de votre hôte vers le conteneur
       - ./src/ingestion/airflow_dags:/opt/airflow/dags
     depends_on:
-      - postgres
+      postgres:
+        condition: service_healthy
     networks:
       - my_network
 
@@ -191,15 +164,15 @@ services:
     image: apache/airflow:2.8.1-python3.10
     restart: unless-stopped
     ports:
-      - "8085:8080"  # Assurez-vous que c'est 8085 (et non 8081)
+      - "8085:8080"
     environment:
-      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://postgres:964Cfxgr@@postgres_db:5432/airflow
+      # CORRECTION : Forcer la connexion TCP avec host=postgres
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: "postgresql+psycopg2://postgres:964Cfxgr%40@postgres:5432/sentiment_db?host=postgres"
       AIRFLOW__WEBSERVER__SECRET_KEY: 'votre_cle_secrete_ici'
       AIRFLOW__CORE__DAGS_FOLDER: /opt/airflow/dags
       AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
     volumes:
-      - ./src/ingestion/airflow_dags:/opt/airflow/dags  # UN SEUL montage pour les DAGs
-      # Supprimez cette ligne si elle existe: - ./dags:/opt/airflow/dags
+      - ./src/ingestion/airflow_dags:/opt/airflow/dags
       - ./source:/opt/airflow/source
       - ./logs:/opt/airflow/logs
     depends_on:
@@ -214,7 +187,8 @@ services:
     image: apache/airflow:2.8.1-python3.10
     restart: unless-stopped
     environment:
-      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://postgres:964Cfxgr@@postgres_db:5432/airflow
+      # CORRECTION : Forcer la connexion TCP avec host=postgres
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: "postgresql+psycopg2://postgres:964Cfxgr%40@postgres:5432/sentiment_db?host=postgres"
       AIRFLOW__WEBSERVER__SECRET_KEY: 'votre_cle_secrete_ici'
       AIRFLOW__CORE__DAGS_FOLDER: /opt/airflow/dags
       AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
